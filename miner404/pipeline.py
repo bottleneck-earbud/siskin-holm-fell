@@ -33,14 +33,14 @@ except ImportError:
     _TD_TRANSPORT = (ConnectionError, TimeoutError)
 TD_WAITS = (5, 10, 20)
 
-from . import angle, geocost, lean, measure_own, patch, photo, prompts, texcost
+from . import lean, pitch_view, angle, measure_own, patch, photo, prompts, texcost
 from .tiltpick import add_mid_tilt
 from .codefix import fix_module
 from .powfix import fix_unary_pow
 from .budget import (CALL_LIMIT, CREDIT_LIMIT, HARD_ROOM, LOW_BUDGET, PRICING, RESERVE_OUTPUT, SAFETY, Budget, call_credits,
                      exact_case, worst_case)
 from .fallback import fallback_module
-from .images import data_url, object_closeup, photo_background, png_data_url, to_jpeg, view_sheet, zoomed_views
+from .images import data_url, object_closeup, object_square, photo_background, side_by_side, png_data_url, to_jpeg, view_sheet, zoomed_views
 from .stretch import stretches_by_edits, stretches_whole_object
 
 SOL = "gpt-6.2-sol"
@@ -75,9 +75,6 @@ SELECT_ID = 9000
 FINAL_SELECT_ID = 9800
 TEXT_READ_ID = 9985
 TEXT_CHECK_ID = 9984
-LEAN_ID = 9962
-LEAN_MAX_OUTPUT = 4096
-LEAN_MIN_OUTPUT = LEAN_MAX_OUTPUT // 2
 FACE_ON_ID = 9960
 FO_FLAT = 0.21
 FO_STAND = 0.5
@@ -96,7 +93,6 @@ VERTEX_EFFORT = "high"
 SPEED_REPAIR_ID = 9770
 SPEED_HINTS = 4
 SPEED_FALLBACKS = 24
-WALK_RENDERS = 4
 
 GATE_LOW_MAX_OUTPUT = 2048
 
@@ -118,23 +114,24 @@ ASTRA_STEPS = (6, 4, 1)
 
 
 
-
-
-ASTRA62 = "gpt-6.2-astra"
+ASTRA62 = "gpt-6.3-astra"
+LA_CAP = 8000
+LA_FULL_CAP = 18000
+LA_PLAN_CAP = 18000
 P12_EFFORT = "high"
-P12_STEP = 11
+P12_STEP = -1
 P12_MAX_OUTPUT = 6000
-P12_MIN_OUTPUT = 4400
-P12_GATE_OUTPUT = 1500
-P12_ASK_MAX_OUTPUT = GATE_LOW_MAX_OUTPUT
-
+P12_ASK_MAX_OUTPUT = 1500
 TC_FLOOR = 20000
 TC_FLOOR_PATCH = 10000
-X3_STEPS = (11, 12, 13)
 P12_ROOM = 5000
 P12_CHARS_PER_TOKEN = 2.5
 P12_TOKENS_PER_IMAGE = 1500
 
+LEAN_ID = 9962
+LEAN_MAX_OUTPUT = 4096
+LEAN_MIN_OUTPUT = LEAN_MAX_OUTPUT // 2
+LEAN_HELD_IMAGES = 6
 LEVEL_VIEW = RenderOptions(thetas=(0,), phis=(0,), img_size=384, gap=0, bg_color="ffffff", lighting="neutral")
 
 MID_TILT_VIEW = RenderOptions(thetas=(0, 0, 0, 0, 0), phis=(0, -10, -20, -30, -40), img_size=256, gap=0, bg_color="ffffff",
@@ -507,6 +504,23 @@ def _nonuniform_scales(raw: str) -> int:
     return n
 
 
+
+
+FACTORY_JS = (__import__("pathlib").Path(__file__).with_name("factory.js").read_text(encoding="utf-8").strip() + "\n\n")
+FACTORY_LINES = FACTORY_JS.count("\n")
+_LINE_REF = __import__("re").compile(r"\bline (\d+)(?![\d.])|\((\d+)(?=:\d+\))")
+
+
+def library_lines_removed(errors: str) -> str:
+
+    def back(m):
+        n = int(m.group(1) or m.group(2))
+        if n <= FACTORY_LINES:
+            return m.group(0)
+        return f"line {n - FACTORY_LINES}" if m.group(1) else f"({n - FACTORY_LINES}"
+    return _LINE_REF.sub(back, errors)
+
+
 class ModelCalls(Protocol):
     def create(self, *, request_id: int = 0, **params: Unpack[ResponseCreateParamsBase]) -> Response: ...
 
@@ -539,7 +553,6 @@ class PatientRenderer:
         self.room = 0
         self.rendered: set[str] = set()
         self.refused = 0
-        self.exceeded = 0
         self.give_ups = 0
 
     def render(self, source: str, options: RenderOptions, room: int = 0) -> bytes:
@@ -599,8 +612,6 @@ class PatientRenderer:
                 return self._renderer.render(source, options)
             except RenderRejected as rejection:
                 timeouts += 1
-                if "TIMEOUT_EXCEEDED" in rejection.detail_json:
-                    self.exceeded += 1
                 if "TIMEOUT_EXCEEDED" not in rejection.detail_json or timeouts > RENDER_TIMEOUT_RETRIES:
                     raise
             except RenderUnavailable as error:
@@ -657,11 +668,7 @@ def _render_timeout() -> RenderRejected:
 
 
 OVERLOAD_WAITS = (5, 10, 15, 20)
-
-
-
-OVERLOADED = ("Unusable provider response", "Recorded witness capture failed", "currently overloaded", "server_is_overloaded",
-              "HTTP 429",
+OVERLOADED = ("Unusable provider response", "currently overloaded", "server_is_overloaded", "HTTP 429",
               "Error code: 500", "Error code: 502", "Error code: 503", "Error code: 504", "Bad Gateway", "Gateway Timeout",
               "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504")
 CREDENTIAL_SIGNS = ("credential", "subscription")
@@ -684,10 +691,6 @@ class Candidate:
     notes: str = ""
     shots: list[bytes] = field(default_factory=list)
     paints: list[bytes] = field(default_factory=list)
-    prefer_parent: bool = False
-
-    def final_choice(self) -> Candidate:
-        return self.parent if self.prefer_parent and self.parent is not None else self
 
 
 @dataclass
@@ -725,6 +728,7 @@ class StagePlan:
     merge_others: int = 2
     merge_rounds: int = 1
     render_cap: int = 0
+    draft_review: bool = False
     tail: tuple[Step, ...] = ()
 
 
@@ -823,6 +827,7 @@ class Pipeline:
                 self.slant_routed = True
         except Exception:
             pass
+        self.instructions = self.instructions + prompts.FAC_DOC
         self.astra_cap = ASTRA_MAX_OUTPUT
         self.gate_estimate = None
         self.rewrite_usage = {}
@@ -830,18 +835,18 @@ class Pipeline:
         self.end_reserve = 0.0
         self.oc_prev: dict[str, int] = {}
         self.gate_notes = ""
+        self.draft_guidance = ""
         self.cut = False
-        self.x3_round = False
         self.p12_done = False
 
         self.plan = StagePlan(drafts=(), steps=())
         self.salt = 0
-        self.end_others: list[Candidate] = []
         self.background = photo_background(image)
+        self.square = object_square(image)
         self.capped: set[int] = set()
 
     def wrap(self, raw: str, wrapper: str | None = None) -> str:
-        return normalize(raw, self.wrapper if wrapper is None else wrapper)
+        return FACTORY_JS + normalize(raw, self.wrapper if wrapper is None else wrapper)
 
     def merge_call(self, request_id: int, parent: Candidate, child: Candidate) -> Call:
         image = lambda b: {"type": "input_image", "image_url": data_url(b), "detail": "high"}
@@ -902,7 +907,7 @@ class Pipeline:
 
         text = prompts.MERGE_PICK + "\n\n" + block(base, "BASE") + "".join("\n\n" + block(label, "OTHER") for label in others)
         model, effort = self.plan.merge_call
-        cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+        cap = LA_CAP if model == ASTRA62 and effort == "high" else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
         views: list[dict[str, Any]] = []
         for label, role in ((base, "BASE"), *((label, "OTHER") for label in others)):
             views += [{"type": "input_text", "text": f"{role} MODULE (candidate {label}) FRONT VIEWS:"}, image(by[label].front),
@@ -940,7 +945,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+                cap = (LA_CAP if step.patch else LA_PLAN_CAP) if model == ASTRA62 and effort == "high" else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
                 if spent + worst_case(model, text, 7, cap) > usable:
                     return False
                 spent += rewrite_cost(step)
@@ -977,7 +982,7 @@ class Pipeline:
         size = chars / MODULE_CHARS_PER_TOKEN
         ratio = min(1.0, max(PATCH_FLOOR, sum(self.patch_ratios) / len(self.patch_ratios))) if self.patch_ratios else PATCH_PRIOR
         usable = CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve
-        ceiling = CREDIT_LIMIT * (1 - HARD_ROOM)
+        ceiling = CREDIT_LIMIT * (1 - HARD_ROOM) - self.lean_held()
         text = int(len(self.instructions) + chars + len(prompts.REWRITE_PATCH) + 400)
         asks_by_views = {views: self.gate_reserve(views) for views in {step.gate_views for step in rest}}
 
@@ -997,7 +1002,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+                cap = (LA_CAP if step.patch else LA_PLAN_CAP) if model == ASTRA62 and effort == "high" else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
                 if model == SOL and effort != "max":
                     cap = self.oc_cap("patch" if step.patch else "whole", cap)
                 asks = sum(asks_by_views[step.gate_views])
@@ -1030,13 +1035,23 @@ class Pipeline:
                 rest[i] = replace(rest[i], rewrites=((SOL, "high"),), fallback=None)
         return rest
 
-    def draft_notes_each(self, pool: ThreadPoolExecutor, by: dict[str, Candidate], chosen: list[str], offset: int) -> dict[str, dict]:
+    def draft_review_notes(self, pool: ThreadPoolExecutor, draft: Candidate) -> str:
+        """What the finished draft gets wrong, as a list for all later rewrites. Empty when the call is not admitted or fails."""
+        try:
+            found = self.draft_notes_each(pool, {draft.name: draft}, [draft.name], 0, prompts.DRAFT_REVIEW_USER).get(draft.name) or {}
+        except (AttributeError, TypeError):
+            return ""
+        lines = [f"- {text.strip()[:300]}" for text in found.get("weaknesses", []) if text.strip()]
+        return prompts.DRAFT_REVIEW.format(notes="\n".join(lines)) if lines else ""
+
+    def draft_notes_each(self, pool: ThreadPoolExecutor, by: dict[str, Candidate], chosen: list[str], offset: int,
+                         user: str = prompts.DRAFT_NOTES_USER) -> dict[str, dict]:
         image = lambda b: {"type": "input_image", "image_url": data_url(b), "detail": "high"}
         calls = [Call(CRITIQUE_ID + offset + 1 + k, SOL, prompts.DRAFT_NOTES_SYSTEM,
                       [{"type": "input_text", "text": "TARGET:"}, self.target, *self.closeup,
                        {"type": "input_text", "text": "CANDIDATE FRONT VIEWS:"}, image(by[label].front),
                        {"type": "input_text", "text": "CANDIDATE GRID:"}, image(by[label].sides),
-                       {"type": "input_text", "text": prompts.DRAFT_NOTES_USER}],
+                       {"type": "input_text", "text": user}],
                       "medium", SELECT_MAX_OUTPUT, text=prompts.DRAFT_NOTES_SCHEMA)
                  for k, label in enumerate(chosen)]
         found = {}
@@ -1073,9 +1088,9 @@ class Pipeline:
             return True
         if LOW_BUDGET:
             max_output = min(max_output, GATE_LOW_MAX_OUTPUT)
-        p12 = LOW_BUDGET and (self.p12_done or self.x3_round)
+        p12 = LOW_BUDGET and self.p12_done
         if p12:
-            max_output = min(max_output, P12_GATE_OUTPUT if self.p12_done else P12_ASK_MAX_OUTPUT)
+            max_output = min(max_output, P12_ASK_MAX_OUTPUT)
         asks = ((parent.shots[0], child.shots[0], GATE_ANGLES[0], True),
                 (child.shots[1], parent.shots[1], GATE_ANGLES[1], False))[:views]
         calls = [self.ask_call(request_id + offset, first, second, angle, max_output)
@@ -1090,7 +1105,7 @@ class Pipeline:
 
 
         if LOW_BUDGET and not p12 and not (self.budget.allows([self.worst(call) for call in calls])
-                                           and self.budget.allows_hard([self.worst(call, call.max_output_tokens) for call in calls])):
+                                           and self.budget.allows_hard([self.lean_held(), *(self.worst(call, call.max_output_tokens) for call in calls)])):
             self.gate_notes = ""
             self.cut = True
             return False
@@ -1105,11 +1120,13 @@ class Pipeline:
             gaps.append(one - two if parent_first else two - one)
             notes.append((f"from {angle}", parent_first, str(answer.get("issues", ""))))
         kept = bool(gaps) and sum(gaps) / len(gaps) >= -JUDGE_DRAW
-        child.prefer_parent = kept and index >= 5 and (
-            sum(gaps) < 0
-        )
         self.gate_notes = gate_notes(notes, kept)
         return kept
+
+    @staticmethod
+    def lean_held() -> float:
+        """Credits of the LP call at its lower output cap."""
+        return exact_case(SOL, len(lean.SYSTEM) + 4000, LEAN_HELD_IMAGES, LEAN_MIN_OUTPUT)
 
     def worst(self, call: Call, output: int = 0) -> float:
 
@@ -1129,7 +1146,7 @@ class Pipeline:
     def fits_hard(self, call: Call, full: tuple[float, ...] = ()) -> bool:
 
 
-        return not LOW_BUDGET or self.budget.allows_hard([*full, self.worst(call, call.max_output_tokens)])
+        return not LOW_BUDGET or self.budget.allows_hard([self.lean_held(), *full, self.worst(call, call.max_output_tokens)])
 
     def under_limit(self, calls: Sequence[Call]) -> tuple[bool, ...]:
 
@@ -1140,7 +1157,7 @@ class Pipeline:
         sendable = []
         for call in calls:
             cost = self.worst(call, call.max_output_tokens)
-            sendable.append(self.budget.allows_hard([*full, cost]))
+            sendable.append(self.budget.allows_hard([*full, cost, *(() if call.request_id == LEAN_ID else (self.lean_held(),))]))
             if sendable[-1]:
                 full.append(cost)
         return tuple(sendable)
@@ -1152,7 +1169,7 @@ class Pipeline:
         admitted: list[Call | None] = []
         for call, sendable in zip(calls, self.under_limit(calls), strict=True):
             call.estimate = self.worst(call)
-            if getattr(call, "p12", False) or getattr(call, "x3", False):
+            if getattr(call, "p12", False):
                 call.estimate = self.p12_cost(call)
                 admitted.append(call if self.p12_reserve(call.estimate) else None)
                 continue
@@ -1226,7 +1243,7 @@ class Pipeline:
             try:
                 return self.calls.create(request_id=request_id + self.salt, **params)
             except APITimeoutError:
-                if attempt == JOIN_ATTEMPTS - 1 or last:
+                if attempt == JOIN_ATTEMPTS - 1:
                     raise
             except _TD_TRANSPORT:
                 drop = next(drops, None)
@@ -1235,7 +1252,7 @@ class Pipeline:
                 time.sleep(drop)
             except APIError as error:
                 wait = next(waits, None)
-                if wait is None or last or not any(sign in str(error) for sign in OVERLOADED):
+                if wait is None or not any(sign in str(error) for sign in OVERLOADED):
                     raise
                 time.sleep(wait)
         raise AssertionError("unreachable")
@@ -1244,22 +1261,44 @@ class Pipeline:
                     start: str = "plain") -> Call:
         target = prompts.TARGET_INVENTORY if start == "inventory" else prompts.TARGET_PROPORTIONS if start == "proportions" else prompts.TARGET
         content = [{"type": "input_text", "text": target}, self.target, *self.closeup, *extra]
-        cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+        cap = LA_CAP if model == ASTRA62 and effort == "high" else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
         return Call(request_id, model, self.instructions, content, effort, cap)
+
+    def mtg_focus(self, focus: str) -> str:
+
+
+        if focus != "materials":
+            return focus
+        if not hasattr(self, "_mtg_fail"):
+            try:
+                self._mtg_fail = measure_own.photo_mask(self.image) is None
+            except Exception:
+                self._mtg_fail = False
+        return "materials_m" if self._mtg_fail else focus
 
     def rewrite_call(self, request_id: int, model: str, effort: str, parent: Candidate, focus: str = "", extra: str = "",
                      patch_edit: bool = False) -> Call:
         painted = len(parent.paints) == len(parent.views) and bool(parent.paints)
-        views = [{"type": "input_image", "image_url": data_url(view), "detail": "high"} for view in (parent.paints if painted else parent.views)]
+        shown = parent.paints if painted else parent.views
+        try:
+            shown = [side_by_side(self.square, view) for view in shown]
+            paired = True
+        except Exception:
+            paired = False
+        views = [{"type": "input_image", "image_url": data_url(view), "detail": "high"} for view in shown]
         note = (" These four close-ups are drawn on the photo's own background colour so that tones and pale parts compare "
                 "directly with the photo; the judge's first stage shows the same views on white.") if painted else ""
         call = self.module_call(request_id, model, effort, [
-            {"type": "input_text", "text": "Current module, in order: 30 degrees left, 30 degrees right, from slightly below, from above; then the second-stage grid." + note},
+            {"type": "input_text", "text": "Current module, in order: 30 degrees left, 30 degrees right, from slightly below, from above; then the second-stage grid." + note
+             + (" In each of the four close-ups the target photo, cropped to the object, is on the left and the module from that camera is on "
+                "the right at the same size, so compare them part by part." if paired else "")},
             *views,
             {"type": "input_image", "image_url": data_url(parent.sides), "detail": "high"},
             {"type": "input_text", "text": prompts.rewrite_template("patch" if patch_edit else "full", self.plan.keep_dark).format(
-                source=parent.raw, focus=prompts.REWRITE_FOCUS[focus] + extra)},
+                source=parent.raw, focus=prompts.REWRITE_FOCUS[self.mtg_focus(focus)] + extra + self.draft_guidance)},
         ])
+        if model == ASTRA62 and effort == "high" and not patch_edit:
+            call.max_output_tokens = GENERATE_MAX_OUTPUT if request_id < 2 * REWRITE_BASE else LA_FULL_CAP
         if patch_edit:
             call.instructions = prompts.patch_instructions(self.instructions)
         call.oc_kind = "patch" if patch_edit else "whole"
@@ -1318,12 +1357,12 @@ class Pipeline:
                 waiting += calls[index].asks
             else:
                 rejected.append((index, raw, outcome[1]))
-        if self.p12_done or self.renderer.over(CHAIN_ROOM):
+        if self.renderer.over(CHAIN_ROOM):
             rejected = []
         repairs = [
             self.vertex_call(calls[index].request_id + REPAIR_OFFSET, raw, vertex_count(errors)) if vertex_count(errors) else
             self.module_call(calls[index].request_id + REPAIR_OFFSET, SOL, calls[index].effort, [
-                {"type": "input_text", "text": prompts.REPAIR.format(errors=errors, source=raw)}])
+                {"type": "input_text", "text": prompts.REPAIR.format(errors=library_lines_removed(errors), source=raw)}])
             for index, raw, errors in rejected
         ]
         if LOW_BUDGET:
@@ -1506,11 +1545,17 @@ class Pipeline:
                 survivors[0] = self.merged_pick(pool, [merged, *drafts], merged, 20 * round_index)
             self.best_so_far = survivors[0].source
             self.face_on(pool, survivors[0])
+            if plan.draft_review:
+                review = self.draft_review_notes(pool, survivors[0])
+                self.draft_guidance = (
+                    "\n\nINITIAL DRAFT CHECKLIST: These differences were observed before the first rewrite. "
+                    "For each current rewrite, correct an item only if it is still visibly wrong in the current render; "
+                    "preserve parts already fixed and do not restore an outdated observation." + review
+                ) if review else ""
+                self.gate_notes = ""
             steps = list(routed)
             survivors = self.run_steps(pool, survivors, routed, steps, 0, len(steps))
             survivors = self.run_tail(pool, survivors)
-            survivors = [candidate.final_choice() for candidate in survivors]
-            self.best_so_far = survivors[0].source
             winner = self.select(pool, survivors, set(), 1, FINAL_SELECT_ID)[0]
             winner = self.unstretched(pool, winner)
             shipped = self.unflagged(winner, [*survivors, *kept, *drafts])
@@ -1518,9 +1563,8 @@ class Pipeline:
                 return fallback_module(self.image)
             winner = shipped
             self.best_so_far = winner.source
-            self.end_others = [*survivors, *kept, *drafts]
             with self.renderer.reserving(OPTIONAL_ROOM):
-                winner = self.speed_guard(pool, winner, self.end_others)
+                winner = self.speed_guard(pool, winner, [*survivors, *kept, *drafts])
                 self.best_so_far = winner.source
                 source = self.fitted_last(winner, plan)
             return source
@@ -1570,7 +1614,7 @@ class Pipeline:
             if not self.budget.allows([*(estimate(call) for call in calls), *asks], keep_calls=TAIL_KEEP_CALLS,
                                       keep_credits=self.end_reserve):
                 break
-            if LOW_BUDGET and not self.budget.allows_hard([*(self.worst(call, call.max_output_tokens) for call in calls), *asks]):
+            if LOW_BUDGET and not self.budget.allows_hard([self.lean_held(), *(self.worst(call, call.max_output_tokens) for call in calls), *asks]):
                 break
             children = self.modules(pool, calls, [f"r{index}.{position}.0" for position in range(len(survivors))],
                                     bases if step.patch else None, hold=asks)
@@ -1600,7 +1644,7 @@ class Pipeline:
 
 
                 call.reserve_output, call.hard = call.max_output_tokens, True
-                if not self.budget.allows_hard([self.worst(call)], keep_calls=2):
+                if not self.budget.allows_hard([self.lean_held(), self.worst(call)], keep_calls=2):
                     break
             else:
                 text_chars = len(call.instructions) + sum(len(c.get("text", "")) for c in call.content)
@@ -1640,25 +1684,14 @@ class Pipeline:
 
 
 
-
         if not winner.raw:
             return winner
         work = texcost.texture_work(winner.raw)
         if work is None or work.ms < texcost.LIMIT_MS:
-            cost = geocost.geometry_work(winner.raw)
-            if cost is None or cost.ms < geocost.LIMIT_MS:
-                return winner
-            return self.lighter(winner, others) or winner
+            return winner
         fast = self.speed_repair(pool, winner, work)
         if fast is not None:
             return fast
-        return self.lighter(winner, others) or winner
-
-    @staticmethod
-    def lighter(winner: Candidate, others: list[Candidate]) -> Candidate | None:
-
-
-
         seen = {id(winner)}
         checked = 0
         for start in (winner.parent, *others):
@@ -1667,10 +1700,11 @@ class Pipeline:
                 seen.add(id(node))
                 if node.raw and not _flagged(node.raw):
                     checked += 1
-                    if _light(node.raw):
+                    earlier = texcost.texture_work(node.raw)
+                    if earlier is not None and earlier.ms < texcost.LIMIT_MS:
                         return node
                 node = node.parent
-        return None
+        return winner
 
     def speed_repair(self, pool: ThreadPoolExecutor, winner: Candidate, work: texcost.Work) -> Candidate | None:
 
@@ -1685,7 +1719,7 @@ class Pipeline:
         call.max_output_tokens = TAIL_MAX_OUTPUT
         if LOW_BUDGET:
             call.reserve_output, call.hard = call.max_output_tokens, True
-            if not self.budget.allows_hard([self.worst(call)]):
+            if not self.budget.allows_hard([self.lean_held(), self.worst(call)]):
                 return None
         elif not self.budget.allows([self.worst(call)]):
             return None
@@ -1697,7 +1731,8 @@ class Pipeline:
         raw = fix_module(raw) if raw is not None else None
         if raw is None or _flagged(raw) or _nonuniform_scales(raw) > _nonuniform_scales(winner.raw):
             return None
-        if not _light(raw):
+        after = texcost.texture_work(raw)
+        if after is None or after.ms >= texcost.LIMIT_MS:
             return None
         source = self.wrap(raw)
         try:
@@ -1710,52 +1745,12 @@ class Pipeline:
         if not winner.raw:
             return winner.source
         wrapper = chain_wrapper(plan.fill, True)
-        exceeded = self.renderer.exceeded
         source = self.wrap(winner.raw, wrapper)
         try:
             self.renderer.render(source, FRONT_JUDGE)
         except RenderRejected:
-            if self.renderer.exceeded == exceeded:
-                return winner.source
-            return self.walk_back(winner, wrapper)
-        shipped = self.angled(source)
-        if self.renderer.exceeded == exceeded:
-            return shipped
-        return self.walk_back(winner, wrapper)
-
-    def walk_back(self, winner: Candidate, wrapper: str) -> str:
-
-
-
-
-
-
-
-
-        tried = {winner.raw}
-        rendered = 0
-        seen = {id(winner)}
-        for start in (winner.parent, *self.end_others):
-            node = start
-            while node is not None and id(node) not in seen and rendered < WALK_RENDERS:
-                seen.add(id(node))
-                if node.raw and node.raw not in tried and not _flagged(node.raw) and _light(node.raw):
-                    tried.add(node.raw)
-                    rendered += 1
-                    exceeded = self.renderer.exceeded
-                    source = self.wrap(node.raw, wrapper)
-                    try:
-                        self.renderer.render(source, FRONT_JUDGE)
-                    except RenderRejected:
-                        if self.renderer.exceeded == exceeded:
-                            return node.source
-                        node = node.parent
-                        continue
-                    shipped = self.angled(source)
-                    if self.renderer.exceeded == exceeded:
-                        return shipped
-                node = node.parent
-        return winner.source
+            return winner.source
+        return self.angled(source)
 
     def angled(self, source: str) -> str:
 
@@ -1863,7 +1858,6 @@ class Pipeline:
         if self.p12_done:
             self.cut = True
             return survivors
-        self.x3_round = False
         select_id = SELECT_ID + 10 * (index + 1)
         calls, names, owners = [], [], []
         made: list[tuple[Candidate, str, str]] = []
@@ -1885,10 +1879,7 @@ class Pipeline:
                            and not (self.fits(call, tuple(held), asks) and self.fits_hard(call, tuple(full)))):
                         call.max_output_tokens = max(floor, call.max_output_tokens - 1000)
                     if not (self.fits(call, tuple(held), asks) and self.fits_hard(call, tuple(full))):
-
-                        call = self.x3_call(request_id, parent, focus, extra, step, index, tuple(full))
-                        if call is None:
-                            continue
+                        continue
                     if step.patch and index == P12_STEP and not self.p12_done:
                         call = self.p12_swap(call, request_id, parent, focus, extra, len(asks), tuple(full))
                     held += [self.worst(call), *asks]
@@ -1900,12 +1891,12 @@ class Pipeline:
                 names.append(f"r{index}.{position}.{number}")
                 made.append((parent, focus, extra))
                 owners.append(position)
-        if any(one.model == ASTRA62 for one in calls):
+        if any(getattr(one, "p12", False) for one in calls):
             self.p12_done = True
         sent = self.budget.calls
         children = self.modules(pool, calls, names, bases if step.patch else None)
-        if self.p12_done:
-            self.cut = True
+        if self.p12_done and all(child is None for child, one in zip(children, calls, strict=True) if getattr(one, "p12", False)):
+            self.p12_done = False
         if LOW_BUDGET and (self.budget.calls == sent or any((one.model, one.effort) not in self.plan.steps[index].rewrites
                                                              for one in calls)):
             self.cut = True
@@ -1936,23 +1927,6 @@ class Pipeline:
                 self.changes.append((index, code_changes(survivors[owner].raw, child.raw), kept[owner] is child))
         return kept
 
-    def x3_call(self, request_id: int, parent: Candidate, focus: str, extra: str, step: Step, index: int,
-                full: tuple[float, ...]) -> Call | None:
-
-
-
-        if not (LOW_BUDGET and step.patch and step.rewrites and index in X3_STEPS):
-            return None
-        call = self.rewrite_call(request_id, SOL, "high", parent, focus, extra, True)
-        asks = [self.p12_cost(self.ask_call(0, b"", b"", angle, P12_ASK_MAX_OUTPUT)) for angle in GATE_ANGLES[:step.gate_views]]
-        top = call.max_output_tokens
-        for cap in range(top, TC_FLOOR_PATCH - 1, -500):
-            call.max_output_tokens = call.reserve_output = cap
-            if self.p12_fits([*full, self.p12_cost(call), *asks]):
-                call.x3 = self.x3_round = True
-                return call
-        return None
-
     def p12_swap(self, call: Call, request_id: int, parent: Candidate, focus: str, extra: str, views: int,
                  full: tuple[float, ...]) -> Call:
 
@@ -1962,40 +1936,15 @@ class Pipeline:
 
 
 
-
         astra = self.rewrite_call(request_id, ASTRA62, P12_EFFORT, parent, focus, extra, True)
-        astra.max_output_tokens = P12_MIN_OUTPUT
-        asks = [self.ask_call(0, b"", b"", angle, P12_GATE_OUTPUT) for angle in GATE_ANGLES[:views]]
-        held = [*full, *map(self.p12_cost, asks), self.lp_hold()]
-        if len(asks) != 2 or not self.budget.allows_hard([*held, self.p12_cost(astra)]):
-            return call
-        cap = self.p12_cap(astra, held)
-        if cap < P12_MIN_OUTPUT:
-            return call
-        astra.max_output_tokens = astra.reserve_output = cap
-        if not self.budget.allows_hard([*held, self.p12_cost(astra)]):
-            return call
-        astra.p12 = True
-        return astra
+        astra.max_output_tokens = P12_MAX_OUTPUT
+        astra.reserve_output, astra.p12 = P12_MAX_OUTPUT, True
+        asks = [self.p12_cost(self.ask_call(0, b"", b"", angle, P12_ASK_MAX_OUTPUT))
+                for angle in GATE_ANGLES[:views]]
+        return astra if self.p12_fits([*full, self.p12_cost(astra), *asks]) else call
 
-    def lp_hold(self) -> float:
-        content = [{"type": "input_text", "text": lean.USER + "\nPhoto:"}, {"type": "input_image"}]
-        for letter in "ABCD":
-            content.extend([{"type": "input_text", "text": f"Sheet {letter}:"}, {"type": "input_image"}])
-        return self.worst(Call(LEAN_ID, SOL, lean.SYSTEM, content, "high", LEAN_MAX_OUTPUT), LEAN_MAX_OUTPUT)
+    def p12_cost(self, call: Call) -> float:
 
-    def p12_cap(self, call: Call, others: Sequence[float]) -> int:
-        call.max_output_tokens = P12_MAX_OUTPUT
-        cost = self.p12_cost(call) + sum(others)
-        with self.budget._lock:
-            over = self.budget.credits + self.budget._reserved_credits + cost - CREDIT_LIMIT * (1 - HARD_ROOM)
-        if over <= 0:
-            return P12_MAX_OUTPUT
-        weights = PRICING["models"][call.model]
-        return P12_MAX_OUTPUT - math.ceil(over / min(weights["output_credits_per_token"],
-                                                     weights["long_output_credits_per_token"]))
-
-    def p12_estimate(self, call: Call) -> float:
 
 
 
@@ -2004,15 +1953,7 @@ class Pipeline:
         return call_credits(call.model, int(text_chars / P12_CHARS_PER_TOKEN) + images * P12_TOKENS_PER_IMAGE,
                             call.max_output_tokens)
 
-    def p12_cost(self, call: Call) -> float:
-
-
-
-        return max(self.p12_estimate(call), self.worst(call, call.max_output_tokens))
-
     def p12_fits(self, estimates: Sequence[float]) -> bool:
-        if self.p12_done:
-            return self.budget.allows_hard([*estimates, self.lp_hold()])
 
 
         with self.budget._lock:
@@ -2020,8 +1961,6 @@ class Pipeline:
                     and self.budget.credits + self.budget._reserved_credits + sum(estimates) <= CREDIT_LIMIT - P12_ROOM)
 
     def p12_reserve(self, estimate: float) -> bool:
-        if self.p12_done:
-            return self.budget.reserve_hard(estimate, keep_calls=1, keep_credits=self.lp_hold())
 
         with self.budget._lock:
             if (self.budget.calls + self.budget._reserved_calls + 1 > CALL_LIMIT
@@ -2084,7 +2023,7 @@ def lean_pick(pipeline: Pipeline, source: str | None, image: bytes) -> str | Non
             reply = pipeline.run_stage(pool, [ask])[0]
         if reply is None:
             return source
-        picked = modules[lean.choose(reply.output_text, options, top)]
+        picked = modules[pitch_view.choose(lean, reply.output_text, options, top)]
         pipeline.renderer.render(picked, FRONT_JUDGE)
         return picked
     except (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT):
@@ -2106,8 +2045,8 @@ def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: St
         return fallback_module(image)
     source = add_mid_tilt(source, image, lambda untilted: pipeline.renderer.render(untilted, MID_TILT_VIEW),
                         (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT))
-    return lean_pick(pipeline, source, image)
 
+    return lean_pick(pipeline, source, image)
 
 MODULE_GROWTH = 1.15
 
@@ -2195,13 +2134,3 @@ def estimate(call: Call) -> float:
 def _flagged(raw: str) -> bool:
 
     return stretches_whole_object(raw) or stretches_by_edits(raw)
-
-
-def _light(raw: str) -> bool:
-
-
-    work = texcost.texture_work(raw)
-    if work is None or work.ms >= texcost.LIMIT_MS:
-        return False
-    cost = geocost.geometry_work(raw)
-    return cost is None or cost.ms < geocost.LIMIT_MS

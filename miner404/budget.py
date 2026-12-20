@@ -50,7 +50,7 @@ def call_credits(model: str, input_tokens: int, output_tokens: int) -> float:
             + output_tokens * weights["long_output_credits_per_token" if long else "output_credits_per_token"])
 
 
-RESERVE_OUTPUT = {("gpt-6-astra", 22000): 18500, ("gpt-6.2-sol", 44000): 30000, ("gpt-6.2-sol", 32768): 24000,
+RESERVE_OUTPUT = {("gpt-6-astra", 22000): 18500, ("gpt-6.3-astra", 44000): 24000, ("gpt-6.3-astra", 32768): 18000, ("gpt-6.2-sol", 44000): 30000, ("gpt-6.2-sol", 32768): 24000,
                   ("gpt-6.2-sol", 8192): 2048}
 
 
@@ -94,12 +94,12 @@ class Budget:
             self._reserved_credits += estimate
             return True
 
-    def reserve_hard(self, estimate: float, keep_calls: int = 0, keep_credits: float = 0) -> bool:
+    def reserve_hard(self, estimate: float) -> bool:
 
 
         with self._lock:
-            if (self.calls + self._reserved_calls + 1 + keep_calls > CALL_LIMIT
-                    or self.credits + self._reserved_credits + estimate + keep_credits > CREDIT_LIMIT * (1 - HARD_ROOM)):
+            if (self.calls + self._reserved_calls + 1 > CALL_LIMIT
+                    or self.credits + self._reserved_credits + estimate > CREDIT_LIMIT * (1 - HARD_ROOM)):
                 return False
             self._reserved_calls += 1
             self._reserved_credits += estimate
