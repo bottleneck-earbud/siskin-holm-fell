@@ -59,15 +59,11 @@ assert len(ACTIVE_PLAN.steps) >= _P14
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=ACTIVE_PLAN.steps[:_P14])
 
 
-_LA2_FULL = ' This is a correction of the current module, not a new design: return the complete module, built from the current code. Keep every part the module has now; never remove, merge or simplify a part to make a fix easier, and never start over. Modify the existing code part by part where it differs from the photo (part shapes, sizes and positions, edges and rims, holes, joints, trims, text and surface detail).'
-_LA2 = list(ACTIVE_PLAN.steps)
+_R25 = list(ACTIVE_PLAN.steps)
 for _i in (1, 4):
-    assert _LA2[_i].rewrites[0][0] == 'gpt-6-astra', _i
-    _LA2[_i] = _replace(_LA2[_i], rewrites=(('gpt-6.2-sol', 'xhigh'),), fallback=('gpt-6.2-sol', 'high'))
-for _i in (6,):
-    assert _LA2[_i].rewrites[0][0] == 'gpt-6.2-astra' and _LA2[_i].patch and _LA2[_i].nudge.startswith(_LA_NUDGE), _i
-    _LA2[_i] = _replace(_LA2[_i], patch=False, nudge=_LA2_FULL + _LA2[_i].nudge[len(_LA_NUDGE):])
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_LA2))
+    assert _R25[_i].rewrites[0][0] == 'gpt-6-astra', _i
+    _R25[_i] = _replace(_R25[_i], rewrites=(('gpt-6.2-sol', 'xhigh'),), fallback=('gpt-6.2-sol', 'high'))
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_R25))
 
 
 _SKC = list(ACTIVE_PLAN.steps)
@@ -84,19 +80,26 @@ _FS[8] = _replace(_FS[8], nudge=_FS[8].nudge + _RL)
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_FS))
 
 
-_H026 = (" Give every material that shows a surface pattern, print, grain, weave or label in the photo a colour map that"
-         " reproduces it: a small DataTexture drawn in code on the right face, with UVs on that geometry. Keep a flat color"
-         " only where the photo shows a plain surface.")
-_H027 = (" Set each material's metalness and roughness from the photo: keep metal where a part looks metallic and gloss where"
-         " it shines, and make a part matte only where the photo shows a matte surface.")
-_H036 = (" The judge also looks at the object straight on from slightly below, so build the underside as the photo implies:"
-         " feet, rims, bases and closed bottoms with real thickness, never left open or missing.")
-_X = list(ACTIVE_PLAN.steps)
-assert _X[0].rewrites == (('gpt-6.2-sol', 'xhigh'),) and _X[0].focus == ('shapekc',) and _X[0].nudge == '', _X[0]
-assert _X[1].focus and _X[1].focus[0] == 'materials' and _X[1].nudge == '', _X[1]
-_X[0] = _replace(_X[0], rewrites=(('gpt-6.3-astra', 'high'),), fallback=('gpt-6.2-sol', 'xhigh'), nudge=_H036)
-_X[1] = _replace(_X[1], nudge=_H026 + _H027)
-for _i in (6, 8):
-    assert _X[_i].rewrites[0] == ('gpt-6.2-astra', 'high'), (_i, _X[_i])
-    _X[_i] = _replace(_X[_i], rewrites=(('gpt-6.3-astra', 'high'),))
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_X), draft_review=True)
+
+_VP = "\n\n" + "The current module is checked work, not a draft. Change a part only when you can name what is wrong with it against the photo. Copy every other part as it is, with its code, numbers, colours and textures unchanged: do not re-estimate, re-tune or re-write it on the way. A part the judge's notes say both versions capture, or name as better in the current module, counts as right unless the same notes or the photo show a fault in it. This limits nothing you fix: any part the photo or the notes show wrong, simplified or missing you may change, rebuild or add as boldly as the fix needs."
+_VPS = list(ACTIVE_PLAN.steps)
+assert _VPS[5].rewrites and not _VPS[5].patch and _VPS[5].rewrites[0][1] == 'max' and _VP not in _VPS[5].nudge
+_VPS[5] = _replace(_VPS[5], nudge=_VPS[5].nudge + _VP)
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_VPS))
+
+
+_LE = list(ACTIVE_PLAN.steps)
+assert len(_LE) == 14 and _LE[9].gate_views == 2 and not _LE[9].patch and _LE[5].rewrites[0][1] == 'max'
+_PARTS = (" Before anything else, compare the reference photo with the current model part by part and find what a viewer would see"
+          " as wrong at first glance. Fix these, the ones that cover the most of the picture first: a part the photo shows that the"
+          " model lacks or only hints at with a stub or a plain block; a part whose colour or material plainly differs from the"
+          " photo; a part with the wrong shape or size, or in the wrong place; a plain surface where the photo shows a pattern, a"
+          " print or relief. Finish the two or three biggest of them completely, with real geometry where the photo shows depth,"
+          " instead of many tiny touches. Do not add a part the photo does not show. Keep the pose, the overall proportions and"
+          " every part that already matches as they are.")
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, full=tuple(_LE), steps=tuple(_LE[:5]) + (
+    _replace(_LE[9], rewrites=(("gpt-6.3-astra", "high"),), fallback=None, patch=True, nudge=_PARTS),) * 9)
+
+
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, draft_review=True)
+assert "gate" in ACTIVE_PLAN.steps[0].info
