@@ -101,10 +101,6 @@ ACTIVE_PLAN = _replace(ACTIVE_PLAN, full=tuple(_LE), steps=tuple(_LE[:5]) + (
     _replace(_LE[9], rewrites=(("gpt-6.3-astra", "high"),), fallback=None, patch=True, nudge=_PARTS),) * 9)
 
 
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, draft_review=True)
-assert "gate" in ACTIVE_PLAN.steps[0].info
-
-
 _LANDMARKS = (
     " Before writing code, name the three to five largest visible parts in the photo and in the current front views."
     " For each, compare its width and height relative to the whole object, its center relative to adjacent parts,"
@@ -115,5 +111,5 @@ _LANDMARKS = (
 )
 _LS = list(ACTIVE_PLAN.steps)
 assert _LS[0].focus == ('shapekc',)
-_LS[0] = _replace(_LS[0], nudge=_LS[0].nudge + _LANDMARKS)
+_LS[0] = _replace(_LS[0], patch=True, nudge=_LS[0].nudge + _LANDMARKS)
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_LS))
